@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use windows::core::Error;
+use windows::core::{Error, HRESULT};
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::Memory::{
     VirtualAllocEx, PAGE_PROTECTION_FLAGS, VIRTUAL_ALLOCATION_TYPE,
@@ -135,7 +135,7 @@ pub fn read_multi_level_pointer<T>(
 ) -> Result<T, Error> {
     let mut ptr = read::<usize>(
         &process,
-        (process.module_handle.0 + mlp.base_address as isize) as *const c_void,
+        (process.module_handle.0 as usize + mlp.base_address) as *const c_void,
     )?;
 
     if mlp.offsets.len() == 0 {
@@ -148,7 +148,7 @@ pub fn read_multi_level_pointer<T>(
         ptr = ptr + (mlp.offsets[mlp.offsets.len() - 1] + offset);
     }
 
-    return read::<T>(&process, ptr as *const c_void);
+    read::<T>(&process, ptr as *const c_void)
 }
 
 /// Write the specified buffer in the memory of the specified process at the specified address.
@@ -217,7 +217,7 @@ pub fn write_multi_level_pointer<T>(
 ) -> Result<usize, Error> {
     let mut ptr = read::<usize>(
         &process,
-        (process.module_handle.0 + mlp.base_address as isize) as *const c_void,
+        (process.module_handle.0 as usize + mlp.base_address) as *const c_void,
     )?;
 
     if mlp.offsets.len() == 0 {
@@ -230,7 +230,7 @@ pub fn write_multi_level_pointer<T>(
         ptr = ptr + (mlp.offsets[mlp.offsets.len() - 1] + offset);
     }
 
-    return write::<T>(&process, ptr as *const c_void, value);
+    write::<T>(&process, ptr as *const c_void, value)
 }
 
 /// Allocate memory in the specified process.
@@ -248,13 +248,13 @@ pub fn allocate_memory(
     size: usize,
     fl_allocation_type: VIRTUAL_ALLOCATION_TYPE,
     fl_protect: PAGE_PROTECTION_FLAGS,
-) -> Result<*mut c_void, Error> {
+) -> Result<*mut c_void, HRESULT> {
     let lp_base_address =
         unsafe { VirtualAllocEx(process.handle, None, size, fl_allocation_type, fl_protect) };
 
-    return if lp_base_address.is_null() {
-        Err(Error::from_win32())
+    if lp_base_address.is_null() {
+        Err(HRESULT::from_thread())
     } else {
         Ok(lp_base_address)
-    };
+    }
 }

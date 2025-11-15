@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use windows::core::Error;
+use windows::core::HRESULT;
 use windows::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, VIRTUAL_ALLOCATION_TYPE};
 
 use crate::memory::{allocate_memory, write_process_memory};
@@ -16,7 +16,7 @@ use crate::windows_api::constants::{MEM_COMMIT, PAGE_EXECUTE_READWRITE};
 ///
 /// # Returns
 /// If the function succeeds, the return value is Ok(()).
-pub fn inject_dll(process: &Process, dll_path: &str) -> Result<(), Error> {
+pub fn inject_dll(process: &Process, dll_path: &str) -> Result<(), HRESULT> {
     let dll_path = std::ffi::CString::new(dll_path).unwrap();
     let dll_path_nb_bytes = dll_path.to_bytes().len() + 1;
 
@@ -28,7 +28,7 @@ pub fn inject_dll(process: &Process, dll_path: &str) -> Result<(), Error> {
     );
 
     if r_remote_memory.is_err() {
-        return Err(r_remote_memory.unwrap_err());
+        return Err(HRESULT::from(r_remote_memory.unwrap_err()));
     }
 
     let remote_memory = r_remote_memory.unwrap();
@@ -39,26 +39,26 @@ pub fn inject_dll(process: &Process, dll_path: &str) -> Result<(), Error> {
         write_process_memory(process, remote_memory, dll_path_buffer, dll_path_nb_bytes);
 
     if r_write_memory.is_err() {
-        return Err(r_write_memory.unwrap_err());
+        return Err(HRESULT::from(r_write_memory.unwrap_err()));
     }
 
     let r_kernel32 = load_library("kernel32.dll");
 
     if r_kernel32.is_err() {
-        return Err(r_kernel32.unwrap_err());
+        return Err(HRESULT::from_thread());
     }
 
-    let r_load_library_a_addr = get_proc_address(r_kernel32.unwrap().0, "LoadLibraryA");
+    let r_load_library_a_addr = get_proc_address(r_kernel32?, "LoadLibraryA");
 
     if r_load_library_a_addr.is_err() {
         return Err(r_load_library_a_addr.unwrap_err());
     }
 
-    let r_thread = create_remote_thread(process, r_load_library_a_addr.unwrap(), remote_memory);
+    let r_thread = create_remote_thread(process, r_load_library_a_addr?, remote_memory);
 
-    return if r_thread.is_err() {
-        Err(r_thread.unwrap_err())
+    if r_thread.is_err() {
+        Err(HRESULT::from(r_thread.unwrap_err()))
     } else {
         Ok(())
-    };
+    }
 }

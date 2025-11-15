@@ -1,10 +1,13 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use sha2::Digest;
-use windows::core::imp::FARPROC;
+use sha2::digest::consts::U32;
+use sha2::digest::core_api::{CoreWrapper, CtVariableCoreWrapper};
+use sha2::{Digest, OidSha256, Sha256VarCore};
 use windows::core::Error;
-use windows::Win32::Foundation::{BOOL, HANDLE, HMODULE, MAX_PATH};
+use windows::core::BOOL;
+use windows::core::HRESULT;
+use windows::Win32::Foundation::{FARPROC, HANDLE, HMODULE, MAX_PATH};
 use windows::Win32::System::ProcessStatus::{
     EnumProcessModules, EnumProcessModulesEx, EnumProcesses, GetModuleBaseNameW,
     GetModuleFileNameExA, ENUM_PROCESS_MODULES_EX_FLAGS,
@@ -48,13 +51,13 @@ pub fn enumerate_pid(nb: u32) -> Result<Vec<u32>, Error> {
 
     let result = unsafe { EnumProcesses(lpid_process.as_mut_ptr(), nb, &mut lpcb_needed) };
 
-    return if result.is_err() {
+    if result.is_err() {
         Err(result.unwrap_err())
     } else {
         unsafe { lpid_process.set_len((lpcb_needed / DWORD_SIZE) as usize) };
 
         Ok(lpid_process)
-    };
+    }
 }
 
 /// Determines if the specified process is running under WOW64 (is 64 bits program).
@@ -69,11 +72,11 @@ pub fn is_64bit_process(process_handle: HANDLE) -> Result<BOOL, Error> {
 
     let result = unsafe { IsWow64Process(process_handle, &mut is_wow64) };
 
-    return if result.is_err() {
+    if result.is_err() {
         Err(result.unwrap_err())
     } else {
         Ok(is_wow64)
-    };
+    }
 }
 
 /// Open the specified process and return a handle to it.
@@ -87,11 +90,11 @@ pub fn is_64bit_process(process_handle: HANDLE) -> Result<BOOL, Error> {
 pub fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Result<HANDLE, Error> {
     let handle = unsafe { OpenProcess(access, false, pid) };
 
-    return if handle.is_err() {
+    if handle.is_err() {
         Err(handle.unwrap_err())
     } else {
         Ok(handle.unwrap())
-    };
+    }
 }
 
 /// Enumerates the modules associated with the specified process (32 bits / 64 bits).
@@ -108,26 +111,27 @@ pub fn enum_modules(process_handle: HANDLE) -> Result<HMODULE, Error> {
         return Err(result.unwrap_err());
     }
 
-    return if result.unwrap().as_bool() {
+    if result.unwrap().as_bool() {
         enum_modules_64bits(process_handle)
     } else {
         enum_modules_32bits(process_handle)
-    };
+    }
 }
 
 pub fn get_module_base_name(
     process_handle: HANDLE,
     module_handle: HMODULE,
-) -> Result<String, Error> {
+) -> Result<String, HRESULT> {
     let mut lp_base_name = [0; MAX_PATH as usize];
 
-    let result = unsafe { GetModuleBaseNameW(process_handle, module_handle, &mut lp_base_name) };
+    let result =
+        unsafe { GetModuleBaseNameW(process_handle, Some(module_handle), &mut lp_base_name) };
 
-    return if result == 0 {
-        Err(Error::from_win32())
+    if result == 0 {
+        Err(HRESULT::from_win32(result))
     } else {
         Ok(String::from_utf16_lossy(&lp_base_name[0..result as usize]))
-    };
+    }
 }
 
 /// Find and return a process with the specified name (case-insensitive).
@@ -143,11 +147,11 @@ pub fn get_process_by_name(
     name: &str,
     max_search_size: Option<u32>,
     access: u32,
-) -> Result<Process, Error> {
+) -> Result<Process, HRESULT> {
     let r_all_pid = enumerate_pid(max_search_size.unwrap_or(DEFAULT_MAX_NB_PROCESSES));
 
     if r_all_pid.is_err() {
-        return Err(Error::from_win32());
+        return Err(HRESULT::from_thread());
     }
 
     let mut process = Process {
@@ -164,7 +168,7 @@ pub fn get_process_by_name(
             continue;
         }
 
-        let handle = r_handle.unwrap();
+        let handle = r_handle?;
 
         let r_modules = enum_modules(handle);
 
@@ -203,7 +207,7 @@ pub fn get_process_by_name(
 
             if r_handle.is_err() {
                 println!("Failed to re-open process with desired access {}", pid);
-                return Err(r_handle.unwrap_err());
+                return Err(HRESULT::from_thread());
             }
 
             process.handle = r_handle.unwrap();
@@ -218,11 +222,11 @@ pub fn get_process_by_name(
         }
     }
 
-    return if process.handle.is_invalid() {
-        Err(Error::from_win32())
+    if process.handle.is_invalid() {
+        Err(HRESULT::from_thread())
     } else {
         Ok(process)
-    };
+    }
 }
 
 /// Create a new thread that runs in the virtual address space of another process.
@@ -239,11 +243,11 @@ pub fn create_remote_thread(
     lp_start_address: FARPROC,
     lp_parameter: *const c_void,
 ) -> Result<HANDLE, Error> {
-    let thread_start_routine: Option<
-        unsafe extern "system" fn(lpthreadparameter: *mut c_void) -> u32,
-    > = lp_start_address.map(|f| unsafe { std::mem::transmute(f) });
+    let thread_start_routine = lp_start_address
+        .map(|f| unsafe { std::mem::transmute(f) })
+        .unwrap();
 
-    return unsafe {
+    unsafe {
         CreateRemoteThread(
             process.handle,
             None,
@@ -253,20 +257,22 @@ pub fn create_remote_thread(
             0,
             None,
         )
-    };
+    }
 }
 
-pub fn get_hash(process: &Process) -> Result<Vec<u8>, Error> {
-    let process_path = get_full_path(&process)?;
-    let process_file = std::fs::read(process_path)?;
+type Sha256Hash = CoreWrapper<CtVariableCoreWrapper<Sha256VarCore, U32, OidSha256>>;
+
+pub fn get_hash(process: &Process) -> sha2::digest::crypto_common::Output<Sha256Hash> {
+    let process_path = get_full_path(&process).unwrap();
+    let process_file = std::fs::read(process_path).unwrap();
 
     let mut hasher = sha2::Sha256::new();
 
     hasher.update(process_file);
 
-    let binding = hasher.finalize();
+    // let binding = hasher.finalize();
 
-    return Ok(binding.to_vec());
+    hasher.finalize()
 }
 
 /// Retrieves the main module full path of the specified process.
@@ -276,15 +282,21 @@ pub fn get_hash(process: &Process) -> Result<Vec<u8>, Error> {
 ///
 /// # Returns
 /// If the function succeeds, the return value is the full path of the module.
-pub fn get_full_path(process: &Process) -> Result<String, Error> {
+pub fn get_full_path(process: &Process) -> Result<String, HRESULT> {
     let mut buffer = [0u8; 1024];
-    let size = unsafe { GetModuleFileNameExA(process.handle, process.module_handle, &mut buffer) };
+    let size = unsafe {
+        GetModuleFileNameExA(
+            Some(process.handle),
+            Some(process.module_handle),
+            &mut buffer,
+        )
+    };
 
-    return if size == 0 {
-        Err(Error::from_win32())
+    if size == 0 {
+        Err(HRESULT::from_thread())
     } else {
         Ok(String::from_utf8_lossy(&buffer[0..size as usize]).to_string())
-    };
+    }
 }
 
 /// Enumerates the modules associated with the specified process (32 bits).
@@ -307,11 +319,11 @@ fn enum_modules_32bits(process_handle: HANDLE) -> Result<HMODULE, Error> {
         )
     };
 
-    return if result.is_err() {
+    if result.is_err() {
         Err(result.unwrap_err())
     } else {
         Ok(lph_module)
-    };
+    }
 }
 
 /// Enumerates the modules associated with the specified process (64 bits).
@@ -335,9 +347,9 @@ fn enum_modules_64bits(process_handle: HANDLE) -> Result<HMODULE, Error> {
         )
     };
 
-    return if result.is_err() {
+    if result.is_err() {
         Err(result.unwrap_err())
     } else {
         Ok(lph_module)
-    };
+    }
 }

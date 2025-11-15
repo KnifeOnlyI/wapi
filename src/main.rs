@@ -11,18 +11,18 @@ mod process;
 mod system;
 mod windows_api;
 
-/// This main function is to test directly the library functions without build its.
-/// (This function use re2.exe as target process and the dll path is hardcoded)
+/// This main function is to directly test the library functions without build its.
+/// (This function uses re2.exe as a target process and the dll path is hardcoded)
 fn main() {
-    // Get args from command line
+    // Get args from the command line
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
         println!("Usage: wapi.exe <process_name> <dll_path>");
         return;
     }
 
-    let dll_path = &args[2];
     let process_name = &args[1];
+    let dll_path = &args[2];
 
     let process = process::get_process_by_name(
         process_name,
@@ -44,9 +44,14 @@ fn get_exec_path(process: &Process) {
 }
 
 fn get_exec_hash(process: &Process) {
-    let exec_hash = process::get_hash(process).expect("Failed to get exec hash");
+    let hash = process::get_hash(process);
+    let string_hash = format!("{:x}", &hash);
+    let vector_hash = hash.to_vec();
 
-    println!("Successfully read exec hash: {:?}", exec_hash);
+    println!(
+        "Successfully read exec hash: {:?} ({:?})",
+        string_hash, vector_hash
+    );
 }
 
 fn inject_dll(process: &Process, dll_path: &str) {
@@ -54,6 +59,9 @@ fn inject_dll(process: &Process, dll_path: &str) {
 
     println!("Successfully injected DLL into target process");
 }
+
+// Instruction cible: re2.exe+A8BF90
+// Start function: re2.exe+A8BF50
 
 fn read_write_multi_level_pointers(process: &Process) {
     let player_condition_ptr = MultiLevelPointer {
